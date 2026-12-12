@@ -16,6 +16,7 @@
 ******************************************************************************/
 
 #include "OBSBasicInteraction.hpp"
+#include <widgets/StudioCaption.hpp>
 
 #include <dialogs/OBSBasicProperties.hpp>
 #include <utility/OBSEventFilter.hpp>
@@ -95,7 +96,10 @@ OBSBasicInteraction::OBSBasicInteraction(QWidget *parent, OBSSource source_)
 			tools->addButton(button);
 			row->addWidget(button);
 			connect(button, &QPushButton::clicked, this, [this, modifier, hint, tip]() {
-				setProperty("roomTool", modifier);
+				calldata_t args{};
+				calldata_set_int(&args, "tool", modifier);
+				proc_handler_call(obs_source_get_proc_handler(source), "room_tool", &args);
+				calldata_free(&args);
 				hint->setText(QString::fromUtf8(tip));
 				ui->preview->setFocus();
 			});
@@ -104,14 +108,21 @@ OBSBasicInteraction::OBSBasicInteraction(QWidget *parent, OBSSource source_)
 				hint->setText(QString::fromUtf8(tip));
 			}
 		};
-		tool("Move", INTERACT_NONE, "Drag on floor");
-		tool("Lift", INTERACT_SHIFT_KEY, "Drag up or down");
-		tool("Rotate", INTERACT_CONTROL_KEY, "Drag left or right");
-		tool("Scale", INTERACT_ALT_KEY, "Drag up or down");
+		calldata_t args{};
+		proc_handler_call(obs_source_get_proc_handler(source), "room_tool", &args);
+		tool("Move", INTERACT_NONE, "Select a box and drag an arrow");
+
+		tool("Rotate", INTERACT_CONTROL_KEY, "Drag a coloured ring");
+
+		tool("Scale", INTERACT_ALT_KEY, "Drag a square handle");
 		row->addSpacing(6);
 		row->addWidget(hint);
 		row->addStretch();
 		ui->verticalLayout->insertLayout(0, row);
+#ifdef _WIN32
+		setWindowFlag(Qt::FramelessWindowHint);
+		ui->verticalLayout->insertWidget(0, new StudioCaption(this));
+#endif
 	}
 
 	ui->preview->setMouseTracking(true);
@@ -206,6 +217,10 @@ void OBSBasicInteraction::DrawPreview(void *data, uint32_t cx, uint32_t cy)
 	gs_ortho(0.0f, float(sourceCX), 0.0f, float(sourceCY), -100.0f, 100.0f);
 	gs_set_viewport(x, y, newCX, newCY);
 	obs_source_video_render(window->source);
+	if (strcmp(obs_source_get_unversioned_id(window->source), "obs_3d_environment") == 0) {
+		calldata_t args{};
+		proc_handler_call(obs_source_get_proc_handler(window->source), "room_handles", &args);
+	}
 
 	gs_set_linear_srgb(previous);
 	gs_projection_pop();
@@ -225,11 +240,33 @@ void OBSBasicInteraction::closeEvent(QCloseEvent *event)
 	obs_display_remove_draw_callback(ui->preview->GetDisplay(), OBSBasicInteraction::DrawPreview, this);
 }
 
-bool OBSBasicInteraction::nativeEvent(const QByteArray &, void *message, qintptr *)
+bool OBSBasicInteraction::nativeEvent(const QByteArray &, void *message, qintptr *result)
 {
 #ifdef _WIN32
 	const MSG &msg = *static_cast<MSG *>(message);
 	switch (msg.message) {
+	case WM_NCHITTEST: {
+		if (!windowFlags().testFlag(Qt::FramelessWindowHint) || isMaximized() || isFullScreen()) {
+			break;
+		}
+		RECT bounds{};
+		GetWindowRect(msg.hwnd, &bounds);
+		int x = short(LOWORD(msg.lParam)), y = short(HIWORD(msg.lParam));
+		bool l = x < bounds.left + 5, r = x >= bounds.right - 5, t = y < bounds.top + 5,
+		     b = y >= bounds.bottom - 5;
+		if (!(l || r || t || b)) {
+			break;
+		}
+		*result = t   ? (l   ? HTTOPLEFT
+				 : r ? HTTOPRIGHT
+				     : HTTOP)
+			  : b ? (l   ? HTBOTTOMLEFT
+				 : r ? HTBOTTOMRIGHT
+				     : HTBOTTOM)
+			  : l ? HTLEFT
+			      : HTRIGHT;
+		return true;
+	}
 	case WM_MOVE:
 		for (OBSQTDisplay *const display : findChildren<OBSQTDisplay *>()) {
 			display->OnMove();
@@ -242,6 +279,7 @@ bool OBSBasicInteraction::nativeEvent(const QByteArray &, void *message, qintptr
 	}
 #else
 	UNUSED_PARAMETER(message);
+	UNUSED_PARAMETER(result);
 #endif
 
 	return false;
@@ -345,9 +383,6 @@ bool OBSBasicInteraction::HandleMouseClickEvent(QMouseEvent *event)
 
 	mouseEvent.modifiers = TranslateQtMouseEventModifiers(event);
 
-	if (!(mouseEvent.modifiers & (INTERACT_SHIFT_KEY | INTERACT_CONTROL_KEY | INTERACT_ALT_KEY))) {
-		mouseEvent.modifiers |= property("roomTool").toUInt();
-	}
 	int32_t button = 0;
 
 	switch (event->button()) {

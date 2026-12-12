@@ -23,7 +23,7 @@ The module is a first-party core module in this fork so it remains available in 
 
 ## Current limits
 
-This is a primitive-authoring prototype, not a full 3D editor. It has three fixed box slots, Y-axis object rotation, direct diffuse/ambient lighting and a fixed source resolution. It does not yet provide imported meshes, textures, shadows, live video surfaces, mouse gizmos, an editor camera separate from the production camera, timeline/keyframes, fullscreen handoff, or environment export independent of OBS scene collections. HDR and other platforms/renderers have not been validated.
+This is a primitive-authoring prototype, not a full 3D editor. It has three fixed box slots, XYZ object rotation, direct diffuse/ambient lighting and a fixed source resolution. It does not yet provide imported meshes, textures, shadows, live video surfaces, an editor camera separate from the production camera, timeline/keyframes, fullscreen handoff, or environment export independent of OBS scene collections. HDR and other platforms/renderers have not been validated.
 
 ## Next feature slice
 

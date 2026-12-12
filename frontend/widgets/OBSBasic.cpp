@@ -19,6 +19,7 @@
 
 #include "OBSBasic.hpp"
 #include "ui-config.h"
+#include "StudioCaption.hpp"
 
 #include "ColorSelect.hpp"
 #include "OBSBasicControls.hpp"
@@ -137,6 +138,10 @@ OBSBasic::OBSBasic(QWidget *parent) : OBSMainWindow(parent), undo_s(ui), ui(new 
 	api = InitializeAPIInterface(this);
 
 	ui->setupUi(this);
+#ifdef _WIN32
+setWindowFlag(Qt::FramelessWindowHint);
+new StudioCaption(this);
+#endif
 	ui->previewDisabledWidget->setVisible(false);
 
 	/* Set up streaming connections */
@@ -343,6 +348,8 @@ OBSBasic::OBSBasic(QWidget *parent) : OBSMainWindow(parent), undo_s(ui), ui(new 
 
 	UpdateTitleBar();
 
+	connect(ui->scenes, &QListWidget::currentTextChanged, this, &OBSBasic::UpdateTitleBar);
+	connect(ui->scenes, &QListWidget::itemChanged, this, &OBSBasic::UpdateTitleBar);
 	connect(ui->scenes->itemDelegate(), &QAbstractItemDelegate::closeEditor, this, &OBSBasic::SceneNameEdited);
 
 	cpuUsageInfo = os_cpu_usage_info_start();
@@ -1614,11 +1621,33 @@ void OBSBasic::closeEvent(QCloseEvent *event)
 	closeWindow();
 }
 
-bool OBSBasic::nativeEvent(const QByteArray &, void *message, qintptr *)
+bool OBSBasic::nativeEvent(const QByteArray &, void *message, qintptr *result)
 {
 #ifdef _WIN32
 	const MSG &msg = *static_cast<MSG *>(message);
 	switch (msg.message) {
+	case WM_NCHITTEST: {
+		if (isMaximized() || isFullScreen()) {
+			break;
+		}
+		RECT bounds{};
+		GetWindowRect(msg.hwnd, &bounds);
+		int x = short(LOWORD(msg.lParam)), y = short(HIWORD(msg.lParam));
+		bool l = x < bounds.left + 5, r = x >= bounds.right - 5, t = y < bounds.top + 5,
+		     b = y >= bounds.bottom - 5;
+		if (!(l || r || t || b)) {
+			break;
+		}
+		*result = t   ? (l   ? HTTOPLEFT
+				 : r ? HTTOPRIGHT
+				     : HTTOP)
+			  : b ? (l   ? HTBOTTOMLEFT
+				 : r ? HTBOTTOMRIGHT
+				     : HTBOTTOM)
+			  : l ? HTLEFT
+			      : HTRIGHT;
+		return true;
+	}
 	case WM_MOVE:
 		for (OBSQTDisplay *const display : findChildren<OBSQTDisplay *>()) {
 			display->OnMove();
@@ -1631,6 +1660,7 @@ bool OBSBasic::nativeEvent(const QByteArray &, void *message, qintptr *)
 	}
 #else
 	UNUSED_PARAMETER(message);
+	UNUSED_PARAMETER(result);
 #endif
 
 	return false;
@@ -1977,28 +2007,13 @@ void OBSBasic::UpdateEditMenu()
 
 void OBSBasic::UpdateTitleBar()
 {
-	stringstream name;
-
 	const char *profile = config_get_string(App()->GetUserConfig(), "Basic", "Profile");
-	const char *sceneCollection = config_get_string(App()->GetUserConfig(), "Basic", "SceneCollection");
-
-	name << "OBS ";
-	if (previewProgramMode) {
-		name << "Studio ";
-	}
-
-	name << App()->GetVersionString(false);
-	if (safe_mode) {
-		name << " (" << Str("TitleBar.SafeMode") << ")";
-	}
-	if (App()->IsPortableMode()) {
-		name << " - " << Str("TitleBar.PortableMode");
-	}
-
-	name << " - " << Str("TitleBar.Profile") << ": " << profile;
-	name << " - " << Str("TitleBar.Scenes") << ": " << sceneCollection;
-
-	setWindowTitle(QT_UTF8(name.str().c_str()));
+	const auto *scene = ui->scenes->currentItem();
+	QString title = QStringLiteral("OBS3D 0.0.0.1 Proto - Profile: ") + QString::fromUtf8(profile) +
+			QStringLiteral(" Scene: ") + (scene ? scene->text() : QString());
+	if (safe_mode)
+		title += QStringLiteral(" (") + QTStr("TitleBar.SafeMode") + QStringLiteral(")");
+	setWindowTitle(title);
 }
 
 OBSBasic *OBSBasic::Get()
