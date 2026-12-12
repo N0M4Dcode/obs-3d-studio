@@ -34,6 +34,11 @@ struct Configuration {
 };
 struct Environment {
 	std::mutex mutex;
+	obs_source_t *source = nullptr;
+	Configuration initial{};
+	obs_mouse_event start{};
+	int selected = -1;
+	float distance = 0;
 	Configuration configuration{};
 	gs_effect_t *effect = nullptr;
 };
@@ -78,6 +83,116 @@ void update(void *data, obs_data_t *settings)
 	}
 	std::lock_guard<std::mutex> lock(environment->mutex);
 	environment->configuration = c;
+}
+// Match the perspective projection and rotated slabs in environment.effect.
+struct Point {
+	float x, y, z;
+};
+Point ray(const Configuration &c, const obs_mouse_event &e)
+{
+	auto a = c.direction;
+	float u = (2.f * e.x / width - 1) * a.w * a.z, v = (1 - 2.f * e.y / height) * a.z;
+	float f = std::cos(a.y) - v * std::sin(a.y);
+	return {f * std::sin(a.x) + u * std::cos(a.x), std::sin(a.y) + v * std::cos(a.y),
+		f * std::cos(a.x) - u * std::sin(a.x)};
+}
+Point rotate(Point p, float angle)
+{
+	float s = std::sin(angle), c = std::cos(angle);
+	return {p.x * c + p.z * s, p.y, p.z * c - p.x * s};
+}
+float hit(Point o, Point d, Point size)
+{
+	float near_t = -10000, far_t = 10000;
+	auto slab = [&](float p, float v, float extent) {
+		extent *= 0.5f;
+		if (std::abs(v) < 1.e-6f) {
+			return std::abs(p) <= extent;
+		}
+		float a = (-extent - p) / v, b = (extent - p) / v;
+		near_t = std::max(near_t, std::min(a, b));
+		far_t = std::min(far_t, std::max(a, b));
+		return far_t >= std::max(near_t, 0.001f);
+	};
+	if (!slab(o.x, d.x, size.x) || !slab(o.y, d.y, size.y) || !slab(o.z, d.z, size.z)) {
+		return 10000;
+	}
+	return near_t > 0.001f ? near_t : far_t;
+}
+void click(void *data, const obs_mouse_event *e, int32_t button, bool up, uint32_t)
+{
+	auto &env = *static_cast<Environment *>(data);
+	if (button != MOUSE_LEFT) {
+		return;
+	}
+	env.selected = -1;
+	if (up) {
+		return;
+	}
+	std::lock_guard<std::mutex> lock(env.mutex);
+	const auto &c = env.configuration;
+	auto d = ray(c, *e);
+	auto o = c.camera, r = c.room;
+	float nearest = hit({o.x, o.y + 0.1f, o.z}, d, {r.x, 0.2f, r.z});
+	nearest = std::min(nearest, hit({o.x, o.y - r.y / 2, o.z - r.z / 2}, d, {r.x, r.y, 0.2f}));
+	for (float side : {-0.5f, 0.5f}) {
+		nearest = std::min(nearest, hit({o.x - side * r.x, o.y - r.y / 2, o.z}, d, {0.2f, r.y, r.z}));
+	}
+	for (int i = 0; i < 3; i++) {
+		auto p = c.objects[i].position, s = c.objects[i].size;
+		if (!s.w) {
+			continue;
+		}
+		float t = hit(rotate({o.x - p.x, o.y - p.y, o.z - p.z}, -p.w), rotate(d, -p.w), {s.x, s.y, s.z});
+		if (t < nearest) {
+			nearest = t;
+			env.selected = i;
+		}
+	}
+	env.start = *e;
+	env.initial = c;
+	env.distance = nearest;
+}
+void move_object(void *data, const obs_mouse_event *e, bool leave)
+{
+	auto &env = *static_cast<Environment *>(data);
+	if (leave) {
+		env.selected = -1;
+		return;
+	}
+	int i = env.selected;
+	if (i < 0) {
+		return;
+	}
+	const auto &c = env.initial;
+	auto p = c.objects[i].position, s = c.objects[i].size;
+	float dx = float(e->x - env.start.x), dy = float(env.start.y - e->y);
+	auto *changes = obs_data_create();
+	auto set = [&](const char *name, float value) {
+		obs_data_set_double(changes, key(i, name).c_str(), value);
+	};
+	if (env.start.modifiers & INTERACT_CONTROL_KEY) {
+		set("yaw", std::remainder(p.w / radians + dx * 0.25f, 360.f));
+	} else if (env.start.modifiers & INTERACT_ALT_KEY) {
+		float scale = std::clamp(std::exp(dy / 300.f), 0.05f / std::min({s.x, s.y, s.z}),
+					 15.f / std::max({s.x, s.y, s.z}));
+		set("width", s.x * scale);
+		set("height", s.y * scale);
+		set("depth", s.z * scale);
+		set("y", std::clamp(p.y + s.y * (scale - 1) / 2, -5.f, 15.f));
+	} else if (env.start.modifiers & INTERACT_SHIFT_KEY) {
+		set("y", std::clamp(p.y + dy * 2 * c.direction.z * env.distance / height, -5.f, 15.f));
+	} else {
+		// Intersect the new pointer ray with the horizontal plane through the grab point.
+		auto a = ray(c, env.start), b = ray(c, *e);
+		if (a.y * b.y > 0 && std::abs(b.y) > 0.001f) {
+			float t = env.distance * a.y / b.y;
+			set("x", std::clamp(p.x + b.x * t - a.x * env.distance, -15.f, 15.f));
+			set("z", std::clamp(p.z + b.z * t - a.z * env.distance, -15.f, 15.f));
+		}
+	}
+	obs_source_update(env.source, changes);
+	obs_data_release(changes);
 }
 void defaults(obs_data_t *s)
 {
@@ -159,9 +274,10 @@ obs_properties_t *properties(void *)
 	}
 	return p;
 }
-void *create(obs_data_t *settings, obs_source_t *)
+void *create(obs_data_t *settings, obs_source_t *source)
 {
 	auto *environment = new Environment;
+	environment->source = source;
 	char *path = obs_module_file("environment.effect");
 	char *error = nullptr;
 	obs_enter_graphics();
@@ -225,7 +341,9 @@ bool obs_module_load(void)
 	obs_source_info info{};
 	info.id = "obs_3d_environment";
 	info.type = OBS_SOURCE_TYPE_INPUT;
-	info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW;
+	info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW | OBS_SOURCE_INTERACTION;
+	info.mouse_click = click;
+	info.mouse_move = move_object;
 	info.get_name = [](void *) {
 		return obs_module_text("SourceName");
 	};

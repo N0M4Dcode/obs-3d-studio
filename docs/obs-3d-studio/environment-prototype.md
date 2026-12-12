@@ -19,7 +19,7 @@ The preview updates as properties change. Use OK to keep edits or Cancel to disc
 
 `data/environment.effect` casts a perspective ray per output pixel and analytically intersects room surfaces and rotated boxes. It chooses the nearest hit and shades the face using its world-space normal. Parallel slab rays and rays starting inside geometry are handled explicitly. This requires no hardware ray-tracing API. The source emits an opaque 1920×1080 SDR image; OBS can scale it like any other source.
 
-The module is a first-party core module in this fork so it remains available in safe mode. The only upstream integration change is its registration in `plugins/CMakeLists.txt`; the rendering engine and existing source implementations are unchanged. Files are GPL-2.0-or-later.
+The module is a first-party core module in this fork so it remains available in safe mode. The module is registered in `plugins/CMakeLists.txt`. The Interact dialog adds a transform toolbar for this source. See [current status and controls](STATUS.md). Files are GPL-2.0-or-later.
 
 ## Current limits
 

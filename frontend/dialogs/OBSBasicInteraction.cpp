@@ -25,6 +25,10 @@
 #include <qt-wrappers.hpp>
 
 #include <QInputEvent>
+#include <QButtonGroup>
+#include <QLabel>
+#include <QPainter>
+#include <QPushButton>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -54,6 +58,61 @@ OBSBasicInteraction::OBSBasicInteraction(QWidget *parent, OBSSource source_)
 	setWindowFlags(flags & (~helpFlag));
 
 	ui->setupUi(this);
+	if (strcmp(obs_source_get_unversioned_id(source), "obs_3d_environment") == 0) {
+		auto *row = new QHBoxLayout;
+		auto *tools = new QButtonGroup(this);
+		auto *hint = new QLabel(this);
+		auto tool = [&](const char *label, int modifier, const char *tip) {
+			QPixmap icon(48, 48);
+			icon.fill(Qt::transparent);
+			QPainter pen(&icon);
+			pen.setRenderHint(QPainter::Antialiasing);
+			pen.scale(2, 2);
+			pen.setPen(QPen(QColor("#e7f3ff"), 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+			pen.translate(12, 12);
+			if (modifier == INTERACT_CONTROL_KEY) {
+				pen.drawArc(QRect(-8, -8, 16, 16), 45 * 16, 295 * 16);
+				pen.drawPolyline(QPolygon({QPoint(0, -6), QPoint(6, -6), QPoint(6, -12)}));
+			} else {
+				if (modifier == INTERACT_ALT_KEY) {
+					pen.rotate(45);
+				}
+				for (int i = 0; i < (modifier == INTERACT_NONE ? 4 : 2); ++i) {
+					pen.drawLine(0, 0, 0, -10);
+					pen.drawLine(0, -10, -4, -6);
+					pen.drawLine(0, -10, 4, -6);
+					pen.rotate(modifier == INTERACT_NONE ? 90 : 180);
+				}
+			}
+			pen.end();
+			auto *button = new QPushButton(QIcon(icon), QString::fromUtf8(label), this);
+			button->setAutoDefault(false);
+			button->setCheckable(true);
+			button->setIconSize(QSize(20, 20));
+			button->setToolTip(QString::fromUtf8(tip));
+			button->setStyleSheet(
+				"QPushButton {padding: 6px 10px; border-radius: 5px; background: #303541; color: white;} QPushButton:hover {background: #424c60;} QPushButton:checked {background: #205bc5;}");
+			tools->addButton(button);
+			row->addWidget(button);
+			connect(button, &QPushButton::clicked, this, [this, modifier, hint, tip]() {
+				setProperty("roomTool", modifier);
+				hint->setText(QString::fromUtf8(tip));
+				ui->preview->setFocus();
+			});
+			if (modifier == INTERACT_NONE) {
+				button->setChecked(true);
+				hint->setText(QString::fromUtf8(tip));
+			}
+		};
+		tool("Move", INTERACT_NONE, "Drag on floor");
+		tool("Lift", INTERACT_SHIFT_KEY, "Drag up or down");
+		tool("Rotate", INTERACT_CONTROL_KEY, "Drag left or right");
+		tool("Scale", INTERACT_ALT_KEY, "Drag up or down");
+		row->addSpacing(6);
+		row->addWidget(hint);
+		row->addStretch();
+		ui->verticalLayout->insertLayout(0, row);
+	}
 
 	ui->preview->setMouseTracking(true);
 	ui->preview->setFocusPolicy(Qt::StrongFocus);
@@ -286,6 +345,9 @@ bool OBSBasicInteraction::HandleMouseClickEvent(QMouseEvent *event)
 
 	mouseEvent.modifiers = TranslateQtMouseEventModifiers(event);
 
+	if (!(mouseEvent.modifiers & (INTERACT_SHIFT_KEY | INTERACT_CONTROL_KEY | INTERACT_ALT_KEY))) {
+		mouseEvent.modifiers |= property("roomTool").toUInt();
+	}
 	int32_t button = 0;
 
 	switch (event->button()) {
