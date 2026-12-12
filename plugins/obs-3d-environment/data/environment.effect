@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Analytic ray/box rendering: real perspective, nearest-surface occlusion,
+// face normals and lighting. No hardware ray-tracing extension required.
+uniform float4x4 ViewProj;
+uniform float4 camera;
+uniform float4 camera_direction;
+uniform float4 room;
+uniform float4 light;
+uniform float4 wall_color;
+uniform float4 floor_color;
+uniform float4 object1_position;
+uniform float4 object1_size;
+uniform float4 object1_color;
+uniform float4 object2_position;
+uniform float4 object2_size;
+uniform float4 object2_color;
+uniform float4 object3_position;
+uniform float4 object3_size;
+uniform float4 object3_color;
+
+struct VertData {
+	float4 pos : POSITION;
+	float2 uv : TEXCOORD0;
+};
+VertData VSDefault(VertData v)
+{
+	VertData result;
+	result.pos = mul(float4(v.pos.xyz, 1.0), ViewProj);
+	result.uv = v.uv;
+	return result;
+}
+float3 rotate_y(float3 v, float angle)
+{
+	float c = cos(angle);
+	float s = sin(angle);
+	return float3(c * v.x + s * v.z, v.y, -s * v.x + c * v.z);
+}
+// Returns distance in x and the world-space normal in yzw. Parallel rays
+// are handled explicitly, including rays exactly on a slab boundary.
+float4 box_hit(float3 origin, float3 ray, float3 centre, float3 size, float yaw)
+{
+	float3 o = rotate_y(origin - centre, -yaw);
+	float3 d = rotate_y(ray, -yaw);
+	float3 extent = size * 0.5;
+	if ((abs(d.x) < 0.000001 && abs(o.x) > extent.x) ||
+	    (abs(d.y) < 0.000001 && abs(o.y) > extent.y) ||
+	    (abs(d.z) < 0.000001 && abs(o.z) > extent.z))
+		return float4(10000, 0, 0, 0);
+	float3 safe_d = float3(abs(d.x) < 0.000001 ? 0.000001 : d.x,
+		abs(d.y) < 0.000001 ? 0.000001 : d.y,
+		abs(d.z) < 0.000001 ? 0.000001 : d.z);
+	float3 a = (-extent - o) / safe_d;
+	float3 b = (extent - o) / safe_d;
+	float3 near_t = min(a, b);
+	float3 far_t = max(a, b);
+	if (abs(d.x) < 0.000001) { near_t.x = -10000; far_t.x = 10000; }
+	if (abs(d.y) < 0.000001) { near_t.y = -10000; far_t.y = 10000; }
+	if (abs(d.z) < 0.000001) { near_t.z = -10000; far_t.z = 10000; }
+	float entry = max(max(near_t.x, near_t.y), near_t.z);
+	float exit_t = min(min(far_t.x, far_t.y), far_t.z);
+	if (exit_t < max(entry, 0.001))
+		return float4(10000, 0, 0, 0);
+	float t = entry > 0.001 ? entry : exit_t;
+	float3 hit_position = (o + d * t) / extent;
+	float3 ap = abs(hit_position);
+	float3 normal = ap.x >= ap.y && ap.x >= ap.z ? float3(sign(hit_position.x), 0, 0) :
+		(ap.y >= ap.z ? float3(0, sign(hit_position.y), 0) : float3(0, 0, sign(hit_position.z)));
+	return float4(t, rotate_y(normal, yaw));
+}
+float4 choose_hit(float4 previous, float4 candidate)
+{
+	return candidate.x < previous.x ? candidate : previous;
+}
+float4 PSEnvironment(VertData v) : TARGET
+{
+	float2 screen = float2((v.uv.x * 2 - 1) * camera_direction.w, 1 - v.uv.y * 2);
+	float cy = cos(camera_direction.x);
+	float sy = sin(camera_direction.x);
+	float cp = cos(camera_direction.y);
+	float sp = sin(camera_direction.y);
+	float3 forward = float3(sy * cp, sp, cy * cp);
+	float3 right = float3(cy, 0, -sy);
+	float3 up = cross(forward, right);
+	float3 ray = normalize(forward + camera_direction.z * (right * screen.x + up * screen.y));
+	float3 origin = camera.xyz;
+	float4 hit = box_hit(origin, ray, float3(0, -0.1, 0), float3(room.x, 0.2, room.z), 0);
+	float3 albedo = floor_color.rgb;
+	float is_floor = hit.x < 9999 ? 1 : 0;
+	float4 walls = box_hit(origin, ray, float3(0, room.y * 0.5, room.z * 0.5), float3(room.x, room.y, 0.2), 0);
+	walls = choose_hit(walls, box_hit(origin, ray, float3(-room.x * 0.5, room.y * 0.5, 0), float3(0.2, room.y, room.z), 0));
+	walls = choose_hit(walls, box_hit(origin, ray, float3(room.x * 0.5, room.y * 0.5, 0), float3(0.2, room.y, room.z), 0));
+	if (walls.x < hit.x) { hit = walls; albedo = wall_color.rgb; is_floor = 0; }
+	float4 object_hit = box_hit(origin, ray, object1_position.xyz, object1_size.xyz, object1_position.w);
+	if (object1_size.w > 0.5 && object_hit.x < hit.x) { hit = object_hit; albedo = object1_color.rgb; is_floor = 0; }
+	object_hit = box_hit(origin, ray, object2_position.xyz, object2_size.xyz, object2_position.w);
+	if (object2_size.w > 0.5 && object_hit.x < hit.x) { hit = object_hit; albedo = object2_color.rgb; is_floor = 0; }
+	object_hit = box_hit(origin, ray, object3_position.xyz, object3_size.xyz, object3_position.w);
+	if (object3_size.w > 0.5 && object_hit.x < hit.x) { hit = object_hit; albedo = object3_color.rgb; is_floor = 0; }
+	if (hit.x > 9999)
+		return float4(lerp(float3(0.025, 0.035, 0.06), float3(0.12, 0.17, 0.25), saturate(ray.y * 0.5 + 0.5)), 1);
+	float3 hit_position = origin + ray * hit.x;
+	if (is_floor > 0.5) {
+		float checker = fmod(abs(floor(hit_position.x) + floor(hit_position.z)), 2.0);
+		albedo *= lerp(0.85, 1.15, checker);
+	}
+	float3 to_light = light.xyz - hit_position;
+	float diffuse = max(dot(hit.yzw, to_light / max(length(to_light), 0.0001)), 0);
+	float brightness = room.w + light.w * diffuse;
+	float3 result = saturate(albedo * brightness);
+	return float4(result, 1);
+}
+technique Draw
+{
+	pass {
+		vertex_shader = VSDefault(v);
+		pixel_shader = PSEnvironment(v);
+	}
+}

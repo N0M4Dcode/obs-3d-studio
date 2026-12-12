@@ -7,6 +7,8 @@ $cmake = Join-Path $vs 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\c
 if (-not (Test-Path $cmake)) { throw 'Visual Studio CMake was not found.' }
 Push-Location $repo
 try {
+    & git diff --quiet 33.0.3 -- . ':!docs/obs-3d-studio'
+    if ($LASTEXITCODE) { throw 'Source differs from stable 33.0.3. Use Build-3D-Prototype.ps1 for feature builds; the baseline folder must stay unmodified.' }
     & git submodule update --init --recursive
     if ($LASTEXITCODE) { throw 'Submodule initialization failed.' }
     & $cmake --preset windows-x64

@@ -86,6 +86,7 @@ add_core_module(nv-filters PLATFORMS WINDOWS)
 
 check_obs_browser()
 
+add_core_module(obs-3d-environment)
 add_core_module(obs-ffmpeg)
 add_core_module(obs-filters)
 add_core_module(obs-libfdk)
